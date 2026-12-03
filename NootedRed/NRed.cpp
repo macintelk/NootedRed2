@@ -49,7 +49,9 @@
 #include <UserPatches.hpp>
 #include <VCNBridge.hpp>
 #include <VDA.hpp>
+#include <VP9UserPatch.hpp>
 #include <X5000.hpp>
+#include <X5000Memory.hpp>
 #include <X6000FB.hpp>
 #include <kern/clock.h>
 #include <libkern/OSTypes.h>
@@ -72,11 +74,14 @@ void NRed::init()
 
     this->forceVDA = checkKernelArgument("-NRedForceVDA");
 
+    X5000Memory::init();
     UserPatches::singleton().init();
 
     VDA::singleton().init();
 
     VCNBridge::singleton().init();
+
+    VP9UserPatch::singleton().init();
 
     lilu.onKextLoadForce(&kextRadeonX6000Framebuffer);
     lilu.onKextLoadForce(&kextRadeonX5000HWLibs);
@@ -103,6 +108,7 @@ void NRed::init()
             X6000FB::singleton().processKext(patcher, id, slide, size);
             AppleGFXHDA::singleton().processKext(patcher, id, slide, size);
             X5000HWLibs::singleton().processKext(patcher, id, slide, size);
+            X5000Memory::processKext(patcher, id, slide, size);
             X5000::singleton().processKext(patcher, id, slide, size);
             VCNBridge::singleton().processKext(patcher, id, slide, size);
         },
@@ -234,6 +240,7 @@ void NRed::processPatcher(KernelPatcher& patcher)
 
     VDA::singleton().processPatcher();
     UserPatches::singleton().processPatcher(patcher);
+    VP9UserPatch::singleton().processPatcher(patcher);
 
     DeviceInfo::deleter(devInfo);
 }
@@ -243,6 +250,13 @@ void NRed::setProp32(const char* const key, const UInt32 value) const
     if (this->iGPU == nullptr) { return; }
 
     this->iGPU->setProperty(key, value, 32);
+}
+
+void NRed::setPropStr(const char* const key, const char* const value) const
+{
+    if (this->iGPU == nullptr || value == nullptr) { return; }
+
+    this->iGPU->setProperty(key, value);
 }
 
 UInt32 NRed::readReg32(const UInt32 reg) const

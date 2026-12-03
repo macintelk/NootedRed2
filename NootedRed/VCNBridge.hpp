@@ -22,7 +22,10 @@
 
 #pragma once
 #include <Headers/kern_patcher.hpp>
+#include <IOKit/IOLocks.h>
 #include <IOKit/IOService.h>
+#include <IOKit/IOWorkLoop.h>
+#include <VCNQueueDrain.hpp>
 #include <libkern/OSTypes.h>
 #include <libkern/c++/OSMetaClass.h>
 
@@ -51,6 +54,11 @@ class VCNBridge
     bool loadAttempted{false};
     bool loadCompleted{false};
     bool engineAllocated{false};
+    volatile UInt32 mediaFailure{0};
+    volatile bool   vp9Ready{false};
+    IOLock*         acceleratorLock{nullptr};
+    IOService*      acceleratorHandle{nullptr};
+    void            setAccelerator(IOService* accelerator);
 
     mach_vm_address_t orgAcceleratorStart{0};
     mach_vm_address_t orgAcceleratorStop{0};
@@ -63,7 +71,23 @@ class VCNBridge
     mach_vm_address_t orgClientStop{0};
     mach_vm_address_t orgSurfaceCopy{0};
     mach_vm_address_t orgInitHardware{0};
+    mach_vm_address_t orgInitVCNContext{0};
     mach_vm_address_t orgSafeMetaCast{0};
+    mach_vm_address_t orgFetchResource{0};
+    mach_vm_address_t orgVideoContextStart{0};
+    mach_vm_address_t orgVideoContextStop{0};
+    mach_vm_address_t orgVideoContextDestroy{0};
+    mach_vm_address_t orgEngineReset{0};
+    mach_vm_address_t orgWaitForHwStamp{0};
+    mach_vm_address_t orgAccelWaitForStamp{0};
+    mach_vm_address_t orgVcnSubmitCommandBuffer{0};
+    mach_vm_address_t orgReleaseHardware{0};
+    mach_vm_address_t vcnReleaseHardware{0};
+    mach_vm_address_t vcnIsIdle{0};
+    mach_vm_address_t vcnGetHWChannel{0};
+    mach_vm_address_t vcnChannelIsEmpty{0};
+    mach_vm_address_t vcnChannelReset{0};
+    volatile UInt32   resourceFailures{0};
 
     mach_vm_address_t newVideo6000{0};
     mach_vm_address_t createSML6000{0};
@@ -76,6 +100,41 @@ class VCNBridge
     OSMetaClass* sharedMC{nullptr};
     OSMetaClass* clientMC{nullptr};
     void*        hardwareHandle{nullptr};
+    void*        vcnEngine{nullptr};
+
+    static constexpr size_t kMaxTrackedVideoContexts = 16;
+    void*                   activeContextSlots[kMaxTrackedVideoContexts]{};
+    int                     activeContextPids[kMaxTrackedVideoContexts]{};
+    char                    activeContextNames[kMaxTrackedVideoContexts][16]{};
+    volatile SInt32         activeVideoContexts{0};
+    SInt32                  maxVideoContexts{6};
+    volatile UInt32         quotaFallbacks{0};
+    volatile UInt32         vcnResetCount{0};
+    volatile UInt32         consecutiveResets{0};
+    volatile UInt64         cooldownUntilNs{0};
+    volatile UInt32         vcnSkippedReplayRetired{0};
+    volatile UInt32         vcnWaitTimeoutPending{0};
+    bool                    minOnTime{false};
+    volatile UInt64         lastHardwareInitNs{0};
+    volatile UInt32         minOnDelays{0};
+    using ThreadCheck = boolean_t (*)();
+    ThreadCheck             interruptsEnabled{nullptr};
+    ThreadCheck             onInterrupt{nullptr};
+    ThreadCheck             preemptionEnabled{nullptr};
+    mach_vm_address_t       stopQueueStart{0};
+    mach_vm_address_t       stopQueueEnd{0};
+
+    bool                    queueDrainRouted{false};
+    void*                   queueDrainEngine{nullptr};
+    VCNQueueDrain::Layout   queueDrainLayout{};
+    mach_vm_address_t       orgStopQueue{0};
+    mach_vm_address_t       wait5000{0};
+    mach_vm_address_t       replay5000{0};
+    size_t                  replay5000Size{0};
+    mach_vm_address_t       accelLookup{0};
+    UInt32                  hardwareWorkLoopOwner{0};
+    IOWorkLoop*           (*hardwareWorkLoop)(const IOService*){nullptr};
+
     static constexpr size_t kClassPairCount = 6;
     ClassPair              classPairs[kClassPairCount];
 
@@ -98,6 +157,10 @@ public:
     // original accelerator start (engine allocation happens before start() returns), which is required by
     // the video/shared entry points that run inside that start.
     bool engineEnabled() const { return this->loadReady() && this->engineAllocated; }
+    bool userPatchesAllowed() const { return this->engineEnabled() && !this->hasMediaFailed(); }
+    bool hasMediaFailed() const { return this->mediaFailure != 0; }
+    void failMedia(UInt32 reason);
+    void setVP9Ready(bool available);
 
     // Allocates the X6000 VCN2 engine for X5000::allocateHWEngines().  `hardware` is the X5000
     // AMDHardware object whose capability field is cleared again if the engine later fails to initialise.
@@ -115,5 +178,26 @@ private:
     static UInt64        surfaceCopy(void* self, void* input, UInt64 size, void* event);
     static void          signalWork(void* hardware);
     static bool          initHardware(void* self, UInt32 channel);
+    static bool          releaseHardware(void* self, UInt32 channel);
+    static bool          fetchResource(void* self, void* parameters, void* resourceInfo);
+    static bool          initVCNContext(void* self, void* accelerator, void* context, void* createInfo);
+    static bool          videoContextStart(void* self);
+    static void          videoContextStop(void* self);
+    static void          videoContextDestroy(void* self);
+    static bool          engineReset(void* self, UInt32 ringType, UInt32* resetMaskOut);
+    static bool          stopQueue(void* engine, UInt32 channel);
+    static UInt64        vcnSubmitCommandBuffer(void* self, void* submitInfo);
+    static bool          channelWaitForHwStamp(void* self, UInt32 stamp);
+    static IOReturn      accelWaitForStamp(void* self, int stampIdx, UInt32 stamp, UInt32* statusOut);
     static OSMetaClassBase* safeMetaCast(const OSMetaClassBase* object, const OSMetaClass* target);
+
+    void prepareQueueDrain5000(KernelPatcher& patcher, size_t id, mach_vm_address_t slide, size_t size);
+    void prepareQueueDrainWorkLoop(KernelPatcher& patcher, size_t id, mach_vm_address_t slide, size_t size);
+    bool installQueueDrain(KernelPatcher& patcher, size_t id, mach_vm_address_t slide, size_t size);
+    bool queueDrainLayoutFits() const;
+    void drainVCN(const char* reason);
+    void triggerSelfHealingCooldown(const char* reason);
+    bool trackContextStart(void* context);
+    bool trackContextStop(void* context);
+    void clearTrackedContexts();
 };
